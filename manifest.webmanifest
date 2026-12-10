@@ -1,0 +1,11 @@
+{
+  "name": "Day Widget",
+  "short_name": "Day",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#121419",
+  "theme_color": "#121419",
+  "icons": [{ "src": "assets/icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }]
+}
