@@ -200,11 +200,16 @@ async function takeLinkFromHash() {
 }
 
 /* ---------------- publishing the phone app (desktop only) ---------------- */
+const TOKEN_EDIT_URL = 'https://github.com/settings/personal-access-tokens';
+// Returns 'live' if Pages is (being) switched on, or 'manual' if the user has to flip it on in the repo settings.
 async function publishPhoneApp(onStep) {
   const owner = syncCfg.login, repo = PHONE_REPO;
   let info;
   try { info = await gh(`/repos/${owner}/${repo}`); }
-  catch (e) { if (e.status === 404) throw new Error(`Create a public repository named "${repo}" on GitHub first (step 1), and give the token access to it.`); throw e; }
+  catch (e) {
+    if (e.status === 404) throw new Error(`Can't see a repository named "${repo}". Create it (public), or edit the token and add it under Repository access.`);
+    throw e;
+  }
   const branch = info.default_branch || 'main';
   const files = await api.phoneFiles();
   files.push({ path: '.nojekyll', b64: '' });
@@ -212,16 +217,28 @@ async function publishPhoneApp(onStep) {
   for (const f of files) {
     onStep && onStep(`Uploading ${++i}/${files.length}: ${f.path}`);
     let sha;
-    try { sha = (await gh(`/repos/${owner}/${repo}/contents/${f.path}?ref=${branch}`)).sha; } catch (e) { if (e.status !== 404 && e.status !== 409) throw e; }
-    await gh(`/repos/${owner}/${repo}/contents/${f.path}`, {
-      method: 'PUT', body: JSON.stringify({ message: `Day Widget phone app: ${f.path}`, content: f.b64, branch, ...(sha ? { sha } : {}) }),
-    });
+    try { sha = (await gh(`/repos/${owner}/${repo}/contents/${f.path}?ref=${branch}`)).sha; }
+    catch (e) { if (e.status === 403) throw contentsErr(); if (e.status !== 404 && e.status !== 409) throw e; }
+    try {
+      await gh(`/repos/${owner}/${repo}/contents/${f.path}`, {
+        method: 'PUT', body: JSON.stringify({ message: `Day Widget phone app: ${f.path}`, content: f.b64, branch, ...(sha ? { sha } : {}) }),
+      });
+    } catch (e) { if (e.status === 403) throw contentsErr(); throw e; }
   }
+  syncCfg.published = Date.now(); saveSyncCfg();
   onStep && onStep('Turning on GitHub Pages…');
+  try { await gh(`/repos/${owner}/${repo}/pages`); return 'live'; } catch {}
   try {
     await gh(`/repos/${owner}/${repo}/pages`, { method: 'POST', body: JSON.stringify({ build_type: 'legacy', source: { branch, path: '/' } }) });
-  } catch (e) { if (e.status !== 409 && e.status !== 422) throw e; } // already on
-  syncCfg.published = Date.now(); saveSyncCfg();
+    return 'live';
+  } catch (e) {
+    if (e.status === 409) return 'live';            // already on
+    if (e.status === 403 || e.status === 404) return 'manual'; // token may not switch Pages on: fine, it's one click
+    throw e;
+  }
+}
+function contentsErr() {
+  return new Error(`Step "upload files" was refused: the token can't write to ${PHONE_REPO}. Edit the token (link at the end), make sure ${PHONE_REPO} is under Repository access and Contents is "Read and write", save, then press Publish again. The token itself doesn't change.`);
 }
 
 /* ---------------- settings UI ---------------- */
@@ -242,7 +259,7 @@ function renderSyncBox() {
       <p class="small" id="syncStatus"></p>` : `
       <ol class="sync-steps small">
         <li>On GitHub, create a <b>public</b> repository named <code>${PHONE_REPO}</code> (<a href="https://github.com/new" target="_blank">github.com/new</a>). It holds only the app's code, none of your data.</li>
-        <li>Create a <a href="${TOKEN_URL}" target="_blank">fine-grained token</a>. Under <i>Repository access</i>, pick <b>Only select repositories → ${PHONE_REPO}</b>. Under <i>Repository permissions</i>, set <b>Contents</b> and <b>Pages</b> to Read and write. Under <i>Account permissions</i>, set <b>Gists</b> to Read and write. Give it the longest expiry offered.</li>
+        <li>Create a <a href="${TOKEN_URL}" target="_blank">fine-grained token</a>. Under <i>Repository access</i>, pick <b>Only select repositories → ${PHONE_REPO}</b>. Under <i>Repository permissions</i>, set <b>Contents</b> to Read and write (Pages too, if you want the app to switch Pages on by itself). Under <i>Account permissions</i>, set <b>Gists</b> to Read and write. Give it the longest expiry offered.</li>
         <li>Paste it here. Your data goes to a <b>secret gist</b>: unlisted, but readable by anyone who gets its URL.</li>
       </ol>
       <label class="field wide"><span>GitHub token</span><input type="password" id="syTok" placeholder="github_pat_…" autocomplete="off"></label>
@@ -273,10 +290,18 @@ function renderSyncBox() {
   $('#syPublish') && ($('#syPublish').onclick = async (e) => {
     e.target.disabled = true;
     try {
-      await publishPhoneApp((s) => { $('#syStep').textContent = s; });
-      $('#syStep').textContent = 'Published. GitHub takes about a minute to put it online the first time.';
-      renderSyncBox(); showQR();
-    } catch (err) { $('#syStep').textContent = String(err.message || err); $('#syStep').className = 'small err'; }
+      const how = await publishPhoneApp((s) => { $('#syStep').textContent = s; });
+      renderSyncBox();
+      if (how === 'manual') {
+        $('#syStep').innerHTML = `Files uploaded. One click left: open <a href="https://github.com/${esc(syncCfg.login)}/${PHONE_REPO}/settings/pages" target="_blank">the repo's Pages settings</a>, set <b>Source: Deploy from a branch</b>, <b>Branch: main</b>, folder <b>/ (root)</b>, and press <b>Save</b>. Wait a minute, then scan the QR code below.`;
+      } else {
+        $('#syStep').textContent = 'Published. GitHub takes about a minute to put it online the first time.';
+      }
+      showQR();
+    } catch (err) {
+      $('#syStep').innerHTML = esc(String(err.message || err)) + (/token/i.test(String(err.message)) ? ` <a href="${TOKEN_EDIT_URL}" target="_blank">Your tokens</a>` : '');
+      $('#syStep').className = 'small err';
+    }
     e.target.disabled = false;
   });
   $('#syQR') && ($('#syQR').onclick = showQR);
